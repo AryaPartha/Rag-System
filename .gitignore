@@ -1,0 +1,15 @@
+.env
+__pycache__/
+*.pyc
+*.pyo
+db.sqlite3
+media/
+chroma_db/
+staticfiles/
+.DS_Store
+*.egg-info/
+dist/
+build/
+.venv/
+venv/
+.env.example

@@ -1,0 +1,10 @@
+django>=4.2,<5.0
+pandas>=2.0
+pypdf>=3.0
+sentence-transformers>=2.2
+chromadb>=0.4
+openai>=1.0
+groq>=0.4
+python-dotenv>=1.0
+whitenoise>=6.0
+gunicorn>=21.0

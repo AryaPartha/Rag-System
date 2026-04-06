@@ -1,0 +1,201 @@
+{% extends "ragapp/base.html" %}
+{% block title %}Documents — RAG System{% endblock %}
+{% block nav_docs %}active{% endblock %}
+
+{% block extra_head %}
+<style>
+  .upload-zone {
+    border: 1.5px dashed var(--border);
+    border-radius: var(--radius);
+    padding: 2.5rem;
+    text-align: center;
+    transition: all 0.2s;
+    cursor: pointer;
+    position: relative;
+  }
+  .upload-zone.drag-over {
+    border-color: var(--accent);
+    background: var(--accent-dim);
+  }
+  .upload-zone input[type="file"] {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  .upload-icon { font-size: 2rem; margin-bottom: 0.5rem; }
+  .upload-label { font-size: 14px; color: var(--muted); }
+  .upload-label strong { color: var(--accent); }
+
+  .doc-list { display: flex; flex-direction: column; gap: 10px; margin-top: 1rem; }
+  .doc-row {
+    display: flex;
+    align-items: center;
+    gap: 1rem;
+    padding: 12px 16px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius);
+    transition: border-color 0.15s;
+  }
+  .doc-row:hover { border-color: #3a3f4a; }
+  .doc-title { flex: 1; font-size: 14px; font-weight: 500; font-family: var(--mono); }
+  .doc-meta  { font-size: 12px; color: var(--muted); }
+  .doc-chunks{ font-family: var(--mono); font-size: 12px; color: var(--muted); }
+
+  .empty-state {
+    text-align: center;
+    padding: 3rem 1rem;
+    color: var(--muted);
+    font-size: 14px;
+  }
+
+  .error-banner {
+    background: rgba(255,92,92,0.1);
+    border: 1px solid rgba(255,92,92,0.3);
+    color: var(--danger);
+    border-radius: var(--radius);
+    padding: 10px 14px;
+    font-size: 13px;
+    margin-bottom: 1rem;
+  }
+
+  .page-header {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    margin-bottom: 1.5rem;
+  }
+  .page-header h1 { font-size: 20px; font-weight: 500; }
+  .stat-pill {
+    font-family: var(--mono);
+    font-size: 12px;
+    color: var(--muted);
+    background: var(--surface2);
+    border: 1px solid var(--border);
+    border-radius: 20px;
+    padding: 3px 10px;
+  }
+</style>
+{% endblock %}
+
+{% block content %}
+<div class="container">
+  <div class="page-header">
+    <h1>Documents</h1>
+    <span class="stat-pill">{{ documents.count }} uploaded</span>
+  </div>
+
+  {% if error %}
+    <div class="error-banner">{{ error }}</div>
+  {% endif %}
+
+  <!-- Upload form -->
+  <div class="card" style="margin-bottom: 1.5rem;">
+    <p class="section-title">Upload PDF</p>
+    <form method="post" action="/upload/" enctype="multipart/form-data" id="upload-form">
+      {% csrf_token %}
+      <div class="upload-zone" id="drop-zone">
+        <input type="file" name="file" accept=".pdf" id="file-input">
+        <div class="upload-icon">📄</div>
+        <div class="upload-label">
+          <strong>Click to select</strong> or drag & drop a PDF
+        </div>
+        <div id="selected-name" style="margin-top:8px; font-family:var(--mono); font-size:12px; color:var(--accent);"></div>
+      </div>
+      <div style="margin-top: 1rem; display: flex; justify-content: flex-end;">
+        <button class="btn btn-primary" type="submit" id="upload-btn" disabled>Upload &amp; Ingest</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- Document list -->
+  <p class="section-title">Ingested documents</p>
+
+  {% if documents %}
+    <div class="doc-list">
+      {% for doc in documents %}
+      <div class="doc-row" id="doc-row-{{ doc.id }}">
+        <div>
+          {% if doc.status == 'ready' %}
+            <span class="badge badge-ready">ready</span>
+          {% elif doc.status == 'processing' %}
+            <span class="badge badge-processing"><span class="spinner"></span> indexing</span>
+          {% elif doc.status == 'error' %}
+            <span class="badge badge-error">error</span>
+          {% else %}
+            <span class="badge badge-pending">pending</span>
+          {% endif %}
+        </div>
+        <span class="doc-title">{{ doc.title }}</span>
+        <span class="doc-chunks">
+          {% if doc.chunk_count > 0 %}{{ doc.chunk_count }} chunks{% endif %}
+        </span>
+        <span class="doc-meta">{{ doc.uploaded_at|date:"M j, Y" }}</span>
+        <form method="post" action="/delete/{{ doc.id }}/" style="margin:0;">
+          {% csrf_token %}
+          <button class="btn btn-danger" type="submit" title="Delete document"
+            onclick="return confirm('Delete {{ doc.title }}?')">✕</button>
+        </form>
+      </div>
+      {% endfor %}
+    </div>
+  {% else %}
+    <div class="empty-state">
+      No documents yet — upload a PDF above to get started.
+    </div>
+  {% endif %}
+
+  {% if documents.count > 0 %}
+  <div style="margin-top: 2rem; text-align: center;">
+    <a class="btn btn-primary" href="/chat/">Ask questions →</a>
+  </div>
+  {% endif %}
+</div>
+
+<script>
+const fileInput = document.getElementById('file-input');
+const uploadBtn = document.getElementById('upload-btn');
+const selectedName = document.getElementById('selected-name');
+const dropZone = document.getElementById('drop-zone');
+
+fileInput.addEventListener('change', () => {
+  const f = fileInput.files[0];
+  if (f) {
+    selectedName.textContent = f.name;
+    uploadBtn.disabled = false;
+  }
+});
+
+dropZone.addEventListener('dragover', e => { e.preventDefault(); dropZone.classList.add('drag-over'); });
+dropZone.addEventListener('dragleave', () => dropZone.classList.remove('drag-over'));
+dropZone.addEventListener('drop', e => {
+  e.preventDefault();
+  dropZone.classList.remove('drag-over');
+  const f = e.dataTransfer.files[0];
+  if (f && f.name.endsWith('.pdf')) {
+    const dt = new DataTransfer();
+    dt.items.add(f);
+    fileInput.files = dt.files;
+    selectedName.textContent = f.name;
+    uploadBtn.disabled = false;
+  }
+});
+
+// Poll status for documents in 'processing' state
+document.querySelectorAll('[id^="doc-row-"]').forEach(row => {
+  const docId = row.id.replace('doc-row-', '');
+  const badge = row.querySelector('.badge-processing');
+  if (!badge) return;
+
+  const poll = setInterval(async () => {
+    const res = await fetch(`/status/${docId}/`);
+    const data = await res.json();
+    if (data.status === 'ready' || data.status === 'error') {
+      clearInterval(poll);
+      location.reload();
+    }
+  }, 2000);
+});
+</script>
+{% endblock %}
