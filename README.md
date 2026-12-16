@@ -180,3 +180,48 @@ Groq runs Llama 3 at ~500 tokens/second — very fast, and the free tier is gene
 - **Streaming responses** — use Server-Sent Events with the Groq/OpenAI streaming API
 - **Authentication** — add `django-allauth` for user accounts
 - **Production DB** — swap SQLite for PostgreSQL in `settings.py`
+
+---
+
+## Testing, evaluation, MCP tool and agent
+
+### Run the tests
+
+```bash
+pip install -r requirements-dev.txt
+pytest
+```
+
+The suite covers chunking unit tests, a **golden-dataset retrieval regression suite**, the MCP tool, and the LangGraph agent. CI (`.github/workflows/ci.yml`) runs it on every push and uploads an evaluation report.
+
+### Golden-dataset evaluation
+
+`evaluation/golden_dataset.json` holds question → expected-source pairs over a small sample corpus (`evaluation/corpus/`). A case passes when one of the top-k retrieved chunks comes from the expected source **and** contains the expected phrase, so a change to chunking, the embedding model or retrieval that pushes the right passage out of the top-k fails the build.
+
+```bash
+python -m evaluation.run_eval --chunk-sizes 300,500,800   # compare chunk sizes
+```
+
+Add your own cases as you add documents. The thresholds in the JSON file (`source_hit_rate`, `chunk_hit_rate`) are starting points: calibrate them after your first real run.
+
+### MCP tool server
+
+`mcp_server/` exposes the document index as an MCP tool, `search_documents(query, top_k, api_key)`.
+
+```bash
+MCP_API_KEY=your-secret python -m mcp_server.server    # stdio transport
+```
+
+| | |
+|---|---|
+| **Input** | `query` (1–1000 chars), `top_k` (1–10, default 3), `api_key` (must equal `MCP_API_KEY`) |
+| **Success** | `{"ok": true, "count": n, "results": [{"title", "text", "score", "doc_id"}]}` |
+| **Failure** | `{"ok": false, "error": {"code", "message", "retryable"}}` |
+
+Failure cases: `unauthorized`, `server_misconfigured` (no `MCP_API_KEY` on the server), `invalid_argument`, `retrieval_unavailable` (transient errors retried 3× with exponential backoff, then reported as retryable), `internal_error` (details are logged, not returned).
+
+The API key is a simple shared secret passed as a tool argument, suited to local or internal use. For a networked deployment, move authentication to the transport.
+
+### LangGraph agent
+
+`agent/graph.py` is a `retrieve → answer → check` graph. If the answer is not grounded in the retrieved context (a lexical heuristic, not an LLM judge), it retries once with a wider `top_k`, then stops. The retriever and LLM are injected, so the graph is tested without network access. `make_tool_retriever()` connects the agent to the same tool logic the MCP server exposes.

@@ -121,16 +121,14 @@ def chunk_text(text: str, chunk_size: int | None = None) -> list[str]:
 # Step 4 — Embed & store in ChromaDB
 # ---------------------------------------------------------------------------
 
-def ingest_document(doc_id: int, title: str, file_path: str) -> int:
+def ingest_text(doc_id: int, title: str, text: str, chunk_size: int | None = None) -> int:
     """
-    Full ingestion pipeline for one document.
-    Returns the number of chunks stored.
+    Clean, chunk, embed and store already-extracted text.
+    Returns the number of chunks stored. Shared by PDF ingestion and the
+    evaluation harness (which ingests plain-text corpus files).
     """
-    logger.info("Ingesting document %d: %s", doc_id, title)
-
-    raw = extract_text_from_pdf(file_path)
-    clean = clean_text(raw)
-    chunks = chunk_text(clean)
+    clean = clean_text(text)
+    chunks = chunk_text(clean, chunk_size=chunk_size)
 
     logger.info("  %d chunks created", len(chunks))
 
@@ -146,6 +144,9 @@ def ingest_document(doc_id: int, title: str, file_path: str) -> int:
     except Exception:
         pass
 
+    if not chunks:
+        return 0
+
     # Build unique IDs
     ids = [f"doc{doc_id}_chunk{i}" for i in range(len(chunks))]
     metadatas = [{"doc_id": doc_id, "title": title, "chunk_index": i} for i in range(len(chunks))]
@@ -157,6 +158,16 @@ def ingest_document(doc_id: int, title: str, file_path: str) -> int:
     logger.info("  Stored %d chunks in ChromaDB", len(chunks))
 
     return len(chunks)
+
+
+def ingest_document(doc_id: int, title: str, file_path: str) -> int:
+    """
+    Full ingestion pipeline for one PDF document.
+    Returns the number of chunks stored.
+    """
+    logger.info("Ingesting document %d: %s", doc_id, title)
+    raw = extract_text_from_pdf(file_path)
+    return ingest_text(doc_id, title, raw)
 
 
 def delete_document_chunks(doc_id: int) -> None:

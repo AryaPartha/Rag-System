@@ -1,0 +1,23 @@
+{
+  "description": "Golden question/expected-source pairs for the sample corpus in evaluation/corpus. A case passes when a retrieved chunk from expected_source contains must_contain.",
+  "cases": [
+    {"id": "chunk-size", "question": "How many characters is each chunk?", "expected_source": "chunking", "must_contain": "500 characters"},
+    {"id": "chunk-overlap", "question": "How much overlap is there between consecutive chunks?", "expected_source": "chunking", "must_contain": "twenty percent"},
+    {"id": "chunk-min", "question": "Why are very short fragments removed?", "expected_source": "chunking", "must_contain": "shorter than twenty characters"},
+    {"id": "embed-model", "question": "Which embedding model does the system use?", "expected_source": "embeddings", "must_contain": "all-MiniLM-L6-v2"},
+    {"id": "embed-dims", "question": "How many dimensions do the embedding vectors have?", "expected_source": "embeddings", "must_contain": "384 dimensions"},
+    {"id": "embed-offline", "question": "Does embedding need an external API at query time?", "expected_source": "embeddings", "must_contain": "no embedding API key"},
+    {"id": "store-path", "question": "Where is the ChromaDB index saved on disk?", "expected_source": "vector_store", "must_contain": "chroma_db folder"},
+    {"id": "store-metric", "question": "What distance metric does the collection use?", "expected_source": "vector_store", "must_contain": "cosine distance"},
+    {"id": "store-reingest", "question": "What happens to old chunks when a document is re-ingested?", "expected_source": "vector_store", "must_contain": "old chunks are deleted first"},
+    {"id": "store-topk", "question": "What is the default number of chunks retrieved?", "expected_source": "vector_store", "must_contain": "defaults to three"},
+    {"id": "gen-refusal", "question": "What does the model do when the context lacks the answer?", "expected_source": "generation", "must_contain": "say so clearly"},
+    {"id": "gen-temp", "question": "What temperature is used for generation?", "expected_source": "generation", "must_contain": "0.2"},
+    {"id": "gen-provider", "question": "Which setting selects the LLM provider?", "expected_source": "generation", "must_contain": "LLM_PROVIDER"},
+    {"id": "deploy-workers", "question": "How many gunicorn workers does the container run?", "expected_source": "deployment", "must_contain": "two worker processes"},
+    {"id": "deploy-static", "question": "How are static files served?", "expected_source": "deployment", "must_contain": "WhiteNoise"},
+    {"id": "deploy-model", "question": "Why does the Dockerfile download the embedding model during build?", "expected_source": "deployment", "must_contain": "self contained"},
+    {"id": "deploy-upload", "question": "How are uploaded PDFs ingested without making the user wait?", "expected_source": "deployment", "must_contain": "background thread"}
+  ],
+  "thresholds": {"source_hit_rate": 0.9, "chunk_hit_rate": 0.8}
+}

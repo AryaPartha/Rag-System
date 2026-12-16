@@ -1,0 +1,5 @@
+-r requirements.txt
+pytest>=8.0
+pytest-django>=4.8
+langgraph>=0.2
+mcp>=2.0,<3
