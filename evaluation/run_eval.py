@@ -27,7 +27,7 @@ def main() -> None:
     sizes = [int(s) for s in args.chunk_sizes.split(",") if s.strip()] or [None]
     runs = []
     for size in sizes:
-        with tempfile.TemporaryDirectory() as d:
+        with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as d:
             n_chunks = harness.build_index(Path(d), chunk_size=size, embedder=args.embedder)
             summary = harness.evaluate_all(top_k=args.top_k)
         summary.update({"chunk_size": size or "default", "total_chunks": n_chunks, "embedder": args.embedder})
