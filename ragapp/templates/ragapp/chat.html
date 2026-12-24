@@ -217,7 +217,15 @@
   <!-- Main messages area -->
   <div class="messages-col">
     <div class="messages-header">
-      <h2>Chat with your documents</h2>
+      <div style="display:flex; align-items:center; gap:12px;">
+        <h2>Chat with your documents</h2>
+        <select id="doc-selector" style="background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; font-family:var(--mono);">
+          <option value="">All documents</option>
+          {% for d in ready_docs %}
+            <option value="{{ d.id }}">{{ d.title }} ({{ d.file_type|upper }})</option>
+          {% endfor %}
+        </select>
+      </div>
       <form method="post" action="/chat/clear/" style="margin:0">
         {% csrf_token %}
         <button class="btn btn-ghost" type="submit" style="padding:5px 10px; font-size:12px;">Clear chat</button>
@@ -240,6 +248,21 @@
           <div class="msg-avatar">{% if msg.role == 'user' %}you{% else %}ai{% endif %}</div>
           <div>
             <div class="msg-bubble{% if msg.role == 'assistant' %} md-content{% endif %}">{{ msg.content }}</div>
+            {% if msg.role == 'assistant' and msg.metadata.method_label %}
+              <div style="margin-top:6px; font-size:11px; color:var(--muted); font-family:var(--mono);">
+                {{ msg.metadata.method_label }}{% if msg.metadata.files %} · {{ msg.metadata.files|join:", " }}{% endif %}{% if msg.metadata.truncated %} · truncated{% endif %}
+              </div>
+            {% endif %}
+            {% if msg.role == 'assistant' and msg.metadata.query_used %}
+              <div class="sources">
+                <button class="sources-toggle" onclick="toggleSources(this)">▶ SQL query{% if msg.metadata.truncated %} (truncated){% endif %}</button>
+                <div class="source-chips" style="display:none;">
+                  <div class="source-chip">
+                    <pre style="margin:0; white-space:pre-wrap;">{{ msg.metadata.query_used }}</pre>
+                  </div>
+                </div>
+              </div>
+            {% endif %}
             {% if msg.role == 'assistant' and msg.sources %}
               <div class="sources">
                 <button class="sources-toggle" onclick="toggleSources(this)">▶ {{ msg.sources|length }} source{{ msg.sources|length|pluralize }}</button>
@@ -375,6 +398,19 @@ function addMessage(role, content, sources=[], meta={}) {
   }
   inner.appendChild(bubble);
 
+  if (role === 'assistant' && meta && meta.method_label) {
+    const labelDiv = document.createElement('div');
+    labelDiv.style.marginTop = '6px';
+    labelDiv.style.fontSize = '11px';
+    labelDiv.style.color = 'var(--muted)';
+    labelDiv.style.fontFamily = 'var(--mono)';
+    const parts = [meta.method_label];
+    if (Array.isArray(meta.files) && meta.files.length > 0) parts.push(meta.files.join(', '));
+    if (meta.truncated) parts.push('truncated');
+    labelDiv.textContent = parts.join(' · ');
+    inner.appendChild(labelDiv);
+  }
+
   if (role === 'assistant' && meta && meta.query_used) {
     const sqlDiv = document.createElement('div');
     sqlDiv.className = 'sources';
@@ -451,16 +487,21 @@ async function sendMessage() {
   typing.style.display = 'flex';
   scrollToBottom();
 
+  const selector = document.getElementById('doc-selector');
+  const docId = selector && selector.value ? Number(selector.value) : null;
+
   try {
     const res = await fetch('/ask/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
-      body: JSON.stringify({ question: q }),
+      body: JSON.stringify({ question: q, doc_id: docId }),
     });
     const data = await res.json();
     typing.style.display = 'none';
     addMessage('assistant', data.answer || data.error, data.sources || [], {
       route: data.route,
+      method_label: data.method_label,
+      files: data.files,
       query_used: data.query_used,
       truncated: data.truncated,
     });

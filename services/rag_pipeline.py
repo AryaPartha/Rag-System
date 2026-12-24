@@ -524,10 +524,10 @@ def retrieve_hybrid_chunks(question: str, top_k: int = 5, where: dict | None = N
     return [item[2] for item in fused[:top_k]]
 
 
-def _get_full_text_chunks_if_small(max_chars: int | None = None) -> list[dict] | None:
+def _get_full_text_chunks_if_small(max_chars: int | None = None, where: dict | None = None) -> list[dict] | None:
     """
-    If all indexed chunks total <= max_chars (default 8000), return them grouped
-    and ordered by document so the LLM sees the entire document without loss.
+    If all matching indexed chunks total <= max_chars (default 8000), return them
+    grouped and ordered by document so the LLM sees the entire document without loss.
     Otherwise return None.
     """
     threshold = int(getattr(settings, "FULL_TEXT_THRESHOLD_CHARS", 8000)) if max_chars is None else max_chars
@@ -535,7 +535,10 @@ def _get_full_text_chunks_if_small(max_chars: int | None = None) -> list[dict] |
     if collection.count() == 0:
         return []
 
-    all_data = collection.get(include=["documents", "metadatas"])
+    get_kwargs: dict = {"include": ["documents", "metadatas"]}
+    if where:
+        get_kwargs["where"] = where
+    all_data = collection.get(**get_kwargs)
     docs = all_data["documents"]
     metas = all_data["metadatas"]
     if not docs:
@@ -651,20 +654,20 @@ def _get_ready_tabular_docs() -> list[dict]:
         return []
 
 
-def answer_question(question: str, llm_fn=None) -> dict:
+def answer_question(question: str, llm_fn=None, doc_id: int | None = None) -> dict:
     """
     Full RAG query pipeline.
 
-    Routes each question to either:
-      - "sql": read-only SQLite query over CSV/XLSX tables (with 1 repair retry)
-      - "lookup": full-text fast path (<= FULL_TEXT_THRESHOLD_CHARS) or hybrid
-        BM25 + vector search (top 5)
+    When doc_id is specified, routing, retrieval (including the full-text path),
+    and SQL execution are restricted strictly to that document.
 
     Returns:
         {
             "answer": str,
             "sources": [{"title": str, "text": str, "score": float}, ...],
-            "route": "sql" | "lookup",
+            "route": "sql" | "lookup" | "clarify",
+            "method_label": "SQL" | "Search" | "Clarify",
+            "files": list[str],
             "query_used": str,
             "truncated": bool,
             "table_result": dict | None,
@@ -673,8 +676,30 @@ def answer_question(question: str, llm_fn=None) -> dict:
     from services.router import explain_sql_result, generate_and_run_sql, route_question
 
     llm = llm_fn or call_llm
-    tabular_docs = _get_ready_tabular_docs()
-    decision = route_question(question, tabular_docs, llm)
+    all_tabular = _get_ready_tabular_docs()
+    where_filter: dict | None = None
+
+    if doc_id is not None:
+        where_filter = {"doc_id": doc_id}
+        tabular_docs = [d for d in all_tabular if d["id"] == doc_id]
+    else:
+        tabular_docs = all_tabular
+
+    decision = route_question(question, tabular_docs, llm, allow_clarify=(doc_id is None))
+
+    if decision["route"] == "clarify":
+        candidates = decision.get("candidates") or [d["title"] for d in tabular_docs]
+        file_list = ", ".join(f"**{name}**" for name in candidates)
+        return {
+            "answer": f"Multiple documents could answer that question: {file_list}. Please select a specific document from the dropdown and ask again.",
+            "sources": [],
+            "route": "clarify",
+            "method_label": "Clarify",
+            "files": candidates,
+            "query_used": "",
+            "truncated": False,
+            "table_result": None,
+        }
 
     if decision["route"] == "sql" and decision["doc_id"] is not None:
         target = next((d for d in tabular_docs if d["id"] == decision["doc_id"]), None)
@@ -699,22 +724,31 @@ def answer_question(question: str, llm_fn=None) -> dict:
                 "answer": answer,
                 "sources": sources,
                 "route": "sql",
+                "method_label": "SQL",
+                "files": [target["title"]],
                 "query_used": sql_res.sql,
                 "truncated": sql_res.truncated,
                 "table_result": table_payload,
             }
 
-    full_chunks = _get_full_text_chunks_if_small()
+    full_chunks = _get_full_text_chunks_if_small(where=where_filter)
     if full_chunks is not None:
         chunks = full_chunks
     else:
-        chunks = retrieve_hybrid_chunks(question, top_k=5)
+        chunks = retrieve_hybrid_chunks(question, top_k=5, where=where_filter)
 
     if not chunks:
+        msg = (
+            "No indexed content was found for the selected document."
+            if doc_id is not None
+            else "No documents have been uploaded yet. Please upload a PDF, CSV, or XLSX first."
+        )
         return {
-            "answer": "No documents have been uploaded yet. Please upload a PDF, CSV, or XLSX first.",
+            "answer": msg,
             "sources": [],
             "route": "lookup",
+            "method_label": "Search",
+            "files": [],
             "query_used": "",
             "truncated": False,
             "table_result": None,
@@ -724,11 +758,14 @@ def answer_question(question: str, llm_fn=None) -> dict:
     answer = llm(prompt)
 
     sources = [{"title": c["title"], "text": c["text"][:300], "score": c["score"]} for c in chunks]
+    file_names = list(dict.fromkeys(c["title"] for c in chunks))
 
     return {
         "answer": answer,
         "sources": sources,
         "route": "lookup",
+        "method_label": "Search",
+        "files": file_names,
         "query_used": "",
         "truncated": False,
         "table_result": None,

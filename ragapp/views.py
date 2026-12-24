@@ -201,12 +201,14 @@ def chat(request):
         request.session["chat_session_id"] = session.id
 
     messages = session.messages.all()
-    doc_count = Document.objects.filter(status=Document.STATUS_READY).count()
+    ready_docs = Document.objects.filter(status=Document.STATUS_READY)
+    doc_count = ready_docs.count()
 
     return render(request, "ragapp/chat.html", {
         "messages": messages,
         "session": session,
         "doc_count": doc_count,
+        "ready_docs": ready_docs,
     })
 
 
@@ -221,6 +223,15 @@ def ask(request):
 
     if not question:
         return JsonResponse({"error": "Question cannot be empty."}, status=400)
+
+    raw_doc_id = body.get("doc_id")
+    selected_doc_id = None
+    if raw_doc_id not in (None, ""):
+        if isinstance(raw_doc_id, bool) or not str(raw_doc_id).isdigit():
+            return JsonResponse({"error": "Invalid doc_id."}, status=400)
+        selected_doc_id = int(raw_doc_id)
+        if selected_doc_id <= 0 or not Document.objects.filter(id=selected_doc_id, status=Document.STATUS_READY).exists():
+            return JsonResponse({"error": "Selected document was not found or is not ready."}, status=400)
 
     session_id = request.session.get("chat_session_id")
     if session_id:
@@ -237,16 +248,20 @@ def ask(request):
     ChatMessage.objects.create(session=session, role=ChatMessage.ROLE_USER, content=question)
 
     route = "lookup"
+    method_label = "Search"
+    files: list[str] = []
     query_used = ""
     truncated = False
     table_result = None
 
     try:
         from services.rag_pipeline import answer_question
-        result = answer_question(question)
+        result = answer_question(question, doc_id=selected_doc_id)
         answer = result["answer"]
         sources = result["sources"]
         route = result.get("route", "lookup")
+        method_label = result.get("method_label", "SQL" if route == "sql" else "Search")
+        files = result.get("files") or []
         query_used = result.get("query_used", "")
         truncated = bool(result.get("truncated", False))
         table_result = result.get("table_result")
@@ -255,18 +270,29 @@ def ask(request):
         answer = f"Sorry, an error occurred: {exc}"
         sources = []
 
+    msg_meta = {
+        "route": route,
+        "method_label": method_label,
+        "files": files,
+        "query_used": query_used,
+        "truncated": truncated,
+    }
+
     # Save assistant message
     ChatMessage.objects.create(
         session=session,
         role=ChatMessage.ROLE_ASSISTANT,
         content=answer,
         sources=sources,
+        metadata=msg_meta,
     )
 
     return JsonResponse({
         "answer": answer,
         "sources": sources,
         "route": route,
+        "method_label": method_label,
+        "files": files,
         "query_used": query_used,
         "truncated": truncated,
         "table_result": table_result,

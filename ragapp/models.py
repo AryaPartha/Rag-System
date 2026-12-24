@@ -62,7 +62,8 @@ class ChatMessage(models.Model):
     session = models.ForeignKey(ChatSession, on_delete=models.CASCADE, related_name="messages")
     role = models.CharField(max_length=20)
     content = models.TextField()
-    sources = models.JSONField(default=list)   # list of {doc_title, chunk_text} dicts
+    sources = models.JSONField(default=list)   # list of {title, text, score} dicts
+    metadata = models.JSONField(default=dict, blank=True)  # {route, method_label, files, query_used, truncated}
     created_at = models.DateTimeField(auto_now_add=True)
 
     class Meta:
