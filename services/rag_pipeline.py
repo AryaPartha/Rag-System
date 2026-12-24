@@ -6,8 +6,11 @@ Core RAG pipeline:
   2. Query   — question → embedding → retrieve top-k → build prompt → LLM → answer
 """
 
+import datetime as dt
+import math
 import re
 import logging
+from collections import Counter
 from pathlib import Path
 
 import chromadb
@@ -57,15 +60,22 @@ def _get_collection():
 # ---------------------------------------------------------------------------
 
 def extract_text_from_pdf(file_path: str) -> str:
-    """Extract raw text from a PDF file using pypdf."""
+    """Extract raw text from a PDF file using pypdf layout mode to preserve spacing."""
     from pypdf import PdfReader
 
     reader = PdfReader(file_path)
     pages = []
     for page in reader.pages:
-        text = page.extract_text() or ""
-        pages.append(text)
-    return "\n".join(pages)
+        try:
+            text = page.extract_text(extraction_mode="layout") or ""
+        except TypeError:
+            text = page.extract_text() or ""
+        if not text.strip():
+            text = page.extract_text() or ""
+        # Collapse wide layout padding per line while preserving line breaks.
+        cleaned_lines = [re.sub(r"[ \t]{2,}", " ", line).strip() for line in text.splitlines()]
+        pages.append("\n".join(cleaned_lines))
+    return "\n\n".join(pages)
 
 
 # ---------------------------------------------------------------------------
@@ -121,15 +131,94 @@ def chunk_text(text: str, chunk_size: int | None = None) -> list[str]:
 # Step 4 — Embed & store in ChromaDB
 # ---------------------------------------------------------------------------
 
-def ingest_text(doc_id: int, title: str, text: str, chunk_size: int | None = None) -> int:
+_SECTION_HEADING_RE = re.compile(
+    r"^(?:[A-Z][A-Z0-9 &/\-]{1,39})$"
+)
+_KNOWN_HEADINGS = {
+    "education", "experience", "work experience", "professional experience",
+    "skills", "technical skills", "projects", "certifications", "summary",
+    "objective", "achievements", "awards", "publications", "languages",
+    "contact", "profile", "internships", "internship", "coursework",
+}
+_TOKEN_RE = re.compile(r"[a-z0-9]+(?:[.\-][a-z0-9]+)*")
+
+
+def _is_section_heading(line: str) -> bool:
+    stripped = line.strip().rstrip(":").strip()
+    if not stripped or len(stripped) > 45:
+        return False
+    if stripped.lower() in _KNOWN_HEADINGS:
+        return True
+    if _SECTION_HEADING_RE.match(stripped) and any(c.isalpha() for c in stripped):
+        # Avoid treating single short abbreviations or dates as headings
+        return len(stripped) >= 4
+    return False
+
+
+def chunk_by_sections(text: str, chunk_size: int | None = None) -> list[dict]:
+    """
+    Split text into chunks grouped by detected section headings (e.g. EDUCATION,
+    EXPERIENCE), keeping the heading inside every chunk of that section.
+    Falls back to chunk_text() when no section headings are detected.
+    Returns list of {"text": str, "section": str | None}.
+    """
+    size = chunk_size or settings.CHUNK_SIZE
+    lines = text.splitlines()
+
+    sections: list[tuple[str | None, list[str]]] = []
+    current_heading: str | None = None
+    current_lines: list[str] = []
+    found_heading = False
+
+    for line in lines:
+        if _is_section_heading(line):
+            if current_lines and any(l.strip() for l in current_lines):
+                sections.append((current_heading, current_lines))
+            current_heading = line.strip().rstrip(":").strip()
+            current_lines = []
+            found_heading = True
+        else:
+            current_lines.append(line)
+
+    if current_lines and any(l.strip() for l in current_lines):
+        sections.append((current_heading, current_lines))
+
+    if not found_heading:
+        return [{"text": c, "section": None} for c in chunk_text(text, chunk_size=size)]
+
+    result: list[dict] = []
+    for heading, body_lines in sections:
+        body = "\n".join(l for l in body_lines if l.strip()).strip()
+        if not body:
+            continue
+        if heading:
+            prefix = f"{heading}\n"
+            budget = max(120, size - len(prefix))
+            if len(body) <= budget:
+                result.append({"text": f"{prefix}{body}", "section": heading})
+            else:
+                for sub in chunk_text(body, chunk_size=budget):
+                    result.append({"text": f"{prefix}{sub}", "section": heading})
+        else:
+            for sub in chunk_text(body, chunk_size=size):
+                result.append({"text": sub, "section": None})
+
+    return result
+
+
+def ingest_text(doc_id: int, title: str, text: str, chunk_size: int | None = None, section_aware: bool = False) -> int:
     """
     Clean, chunk, embed and store already-extracted text.
     Returns the number of chunks stored. Shared by PDF ingestion and the
     evaluation harness (which ingests plain-text corpus files).
     """
     clean = clean_text(text)
-    chunks = chunk_text(clean, chunk_size=chunk_size)
+    if section_aware:
+        chunk_items = chunk_by_sections(clean, chunk_size=chunk_size)
+    else:
+        chunk_items = [{"text": c, "section": None} for c in chunk_text(clean, chunk_size=chunk_size)]
 
+    chunks = [item["text"] for item in chunk_items]
     logger.info("  %d chunks created", len(chunks))
 
     embedder = _get_embedder()
@@ -149,7 +238,12 @@ def ingest_text(doc_id: int, title: str, text: str, chunk_size: int | None = Non
 
     # Build unique IDs
     ids = [f"doc{doc_id}_chunk{i}" for i in range(len(chunks))]
-    metadatas = [{"doc_id": doc_id, "title": title, "chunk_index": i} for i in range(len(chunks))]
+    metadatas = []
+    for i, item in enumerate(chunk_items):
+        meta = {"doc_id": doc_id, "title": title, "chunk_index": i}
+        if item["section"]:
+            meta["section"] = item["section"]
+        metadatas.append(meta)
 
     # Embed in one batch
     vectors = embedder.encode(chunks, show_progress_bar=False).tolist()
@@ -210,11 +304,12 @@ def ingest_records(
 def ingest_document(doc_id: int, title: str, file_path: str) -> int:
     """
     Full ingestion pipeline for one PDF document.
+    Uses layout-aware extraction and section-aware chunking.
     Returns the number of chunks stored.
     """
     logger.info("Ingesting document %d: %s", doc_id, title)
     raw = extract_text_from_pdf(file_path)
-    return ingest_text(doc_id, title, raw)
+    return ingest_text(doc_id, title, raw, section_aware=True)
 
 
 def _format_row_text(sheet_name: str, row_number: int, col_names: list[str], values: tuple) -> str:
@@ -333,8 +428,157 @@ def retrieve_chunks(question: str, top_k: int | None = None, where: dict | None 
     return chunks
 
 
-def build_prompt(question: str, chunks: list[dict]) -> str:
-    """Construct the RAG prompt from retrieved context chunks."""
+def _bm25_scores(query: str, documents: list[str], k1: float = 1.5, b: float = 0.75) -> list[float]:
+    """Pure-Python Okapi BM25 scores for a list of chunk texts."""
+    if not documents:
+        return []
+    q_tokens = _TOKEN_RE.findall(query.lower())
+    if not q_tokens:
+        return [0.0] * len(documents)
+
+    tokenized = [_TOKEN_RE.findall(d.lower()) for d in documents]
+    n_docs = len(tokenized)
+    avgdl = (sum(len(t) for t in tokenized) / n_docs) or 1.0
+
+    df: Counter[str] = Counter()
+    for tokens in tokenized:
+        for tok in set(tokens):
+            df[tok] += 1
+
+    scores: list[float] = []
+    for tokens in tokenized:
+        tf = Counter(tokens)
+        dl = len(tokens)
+        s = 0.0
+        for tok in q_tokens:
+            freq = tf.get(tok, 0)
+            if freq == 0:
+                continue
+            doc_freq = df.get(tok, 0)
+            idf = math.log((n_docs - doc_freq + 0.5) / (doc_freq + 0.5) + 1.0)
+            denom = freq + k1 * (1.0 - b + b * dl / avgdl)
+            s += idf * (freq * (k1 + 1.0) / denom)
+        scores.append(s)
+    return scores
+
+
+def retrieve_hybrid_chunks(question: str, top_k: int = 5, where: dict | None = None) -> list[dict]:
+    """
+    Combine BM25 keyword search with Chroma vector search using Reciprocal
+    Rank Fusion (RRF), returning the top_k chunks.
+    """
+    collection = _get_collection()
+    total = collection.count()
+    if total == 0:
+        return []
+
+    get_kwargs: dict = {"include": ["documents", "metadatas"]}
+    if where:
+        get_kwargs["where"] = where
+    all_data = collection.get(**get_kwargs)
+    ids = all_data["ids"]
+    docs = all_data["documents"]
+    metas = all_data["metadatas"]
+    if not ids:
+        return []
+
+    # Vector search across a candidate pool (or entire small collection).
+    pool_k = min(max(top_k * 4, 20), len(ids))
+    embedder = _get_embedder()
+    q_vector = embedder.encode([question], show_progress_bar=False).tolist()
+    q_kwargs: dict = {"query_embeddings": q_vector, "n_results": pool_k}
+    if where:
+        q_kwargs["where"] = where
+    vec_res = collection.query(**q_kwargs)
+
+    vec_rank: dict[str, int] = {}
+    vec_score: dict[str, float] = {}
+    for rank, cid in enumerate(vec_res["ids"][0], start=1):
+        vec_rank[cid] = rank
+        vec_score[cid] = round(1 - vec_res["distances"][0][rank - 1], 3)
+
+    # BM25 keyword search over all candidate chunks.
+    bm25 = _bm25_scores(question, docs)
+    bm25_order = sorted(range(len(ids)), key=lambda idx: bm25[idx], reverse=True)
+    bm25_rank = {ids[idx]: rank for rank, idx in enumerate(bm25_order, start=1) if bm25[idx] > 0}
+
+    # Reciprocal Rank Fusion.
+    rrf_k = 60.0
+    fused = []
+    for idx, cid in enumerate(ids):
+        score = 0.0
+        if cid in vec_rank:
+            score += 1.0 / (rrf_k + vec_rank[cid])
+        if cid in bm25_rank:
+            score += 1.0 / (rrf_k + bm25_rank[cid])
+        meta = metas[idx] or {}
+        fused.append((score, idx, {
+            "text": docs[idx],
+            "title": meta.get("title", "Unknown"),
+            "doc_id": meta.get("doc_id"),
+            "section": meta.get("section"),
+            "score": round(vec_score.get(cid, 0.0), 3),
+        }))
+
+    fused.sort(key=lambda item: item[0], reverse=True)
+    return [item[2] for item in fused[:top_k]]
+
+
+def _get_full_text_chunks_if_small(max_chars: int | None = None) -> list[dict] | None:
+    """
+    If all indexed chunks total <= max_chars (default 8000), return them grouped
+    and ordered by document so the LLM sees the entire document without loss.
+    Otherwise return None.
+    """
+    threshold = int(getattr(settings, "FULL_TEXT_THRESHOLD_CHARS", 8000)) if max_chars is None else max_chars
+    collection = _get_collection()
+    if collection.count() == 0:
+        return []
+
+    all_data = collection.get(include=["documents", "metadatas"])
+    docs = all_data["documents"]
+    metas = all_data["metadatas"]
+    if not docs:
+        return []
+
+    total_chars = sum(len(d) for d in docs)
+    if total_chars > threshold:
+        return None
+
+    items = []
+    for text, meta in zip(docs, metas):
+        meta = meta or {}
+        items.append((meta.get("doc_id") or 0, meta.get("chunk_index") or 0, {
+            "text": text,
+            "title": meta.get("title", "Unknown"),
+            "doc_id": meta.get("doc_id"),
+            "section": meta.get("section"),
+            "score": 1.0,
+        }))
+    items.sort(key=lambda x: (x[0], x[1]))
+
+    # Group chunks per document so the prompt presents one contiguous document block.
+    grouped: list[dict] = []
+    cur_doc = None
+    cur_title = None
+    cur_parts: list[str] = []
+    for doc_id, _, chunk in items:
+        if cur_doc is None or doc_id != cur_doc:
+            if cur_parts:
+                grouped.append({"text": "\n\n".join(cur_parts), "title": cur_title, "doc_id": cur_doc, "score": 1.0})
+            cur_doc = doc_id
+            cur_title = chunk["title"]
+            cur_parts = [chunk["text"]]
+        else:
+            cur_parts.append(chunk["text"])
+    if cur_parts:
+        grouped.append({"text": "\n\n".join(cur_parts), "title": cur_title, "doc_id": cur_doc, "score": 1.0})
+    return grouped
+
+
+def build_prompt(question: str, chunks: list[dict], today: dt.date | None = None) -> str:
+    """Construct the RAG prompt from retrieved context chunks, including today's date."""
+    current_date = (today or dt.date.today()).isoformat()
     context_parts = []
     for i, chunk in enumerate(chunks, 1):
         context_parts.append(f"[Source {i}: {chunk['title']}]\n{chunk['text']}")
@@ -342,6 +586,7 @@ def build_prompt(question: str, chunks: list[dict]) -> str:
     context = "\n\n---\n\n".join(context_parts)
 
     return f"""You are a helpful assistant that answers questions based on the provided documents.
+Today's date is {current_date}. Use it when calculating durations involving "Present" or "Current".
 Use ONLY the information from the context below. If the answer is not in the context, say so clearly.
 
 CONTEXT:
@@ -386,13 +631,21 @@ def answer_question(question: str) -> dict:
     """
     Full RAG query pipeline.
 
+    For small corpora (<= FULL_TEXT_THRESHOLD_CHARS, default 8,000), sends the
+    full document text directly to the LLM. For larger corpora, uses hybrid
+    BM25 + vector search (top 5).
+
     Returns:
         {
             "answer": str,
             "sources": [{"title": str, "text": str, "score": float}, ...]
         }
     """
-    chunks = retrieve_chunks(question)
+    full_chunks = _get_full_text_chunks_if_small()
+    if full_chunks is not None:
+        chunks = full_chunks
+    else:
+        chunks = retrieve_hybrid_chunks(question, top_k=5)
 
     if not chunks:
         return {
