@@ -1,0 +1,7 @@
+order_id,customer_id,order_date,region,product,quantity,total
+00101,C001,2026-01-05,South,Keyboard,2,1500
+00102,C002,2026-01-12,East,Cable,1,250
+00103,C003,2026-01-20,North,Webcam,3,10500
+00104,C001,2026-02-03,South,Monitor,2,18000
+00105,C004,2026-02-14,West,Mouse,5,5500
+00106,C005,2026-02-22,NA,Laptop,1,64000

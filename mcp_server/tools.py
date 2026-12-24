@@ -1,14 +1,15 @@
 """
-Tool logic for the MCP document-search server.
+Tool logic for the MCP RAG server (document search + tabular SQL).
 
 Kept separate from the MCP wiring (server.py) so it can be unit tested without
 a running server. Every call returns a structured dict:
 
-    {"ok": True,  "count": n, "results": [{"title", "text", "score", "doc_id"}, ...]}
+    {"ok": True,  ...}
     {"ok": False, "error": {"code": str, "message": str, "retryable": bool}}
 
-Error codes: unauthorized, server_misconfigured, invalid_argument,
-retrieval_unavailable (transient, retried then reported), internal_error.
+Error codes: unauthorized, server_misconfigured, invalid_argument, not_found,
+invalid_query, retrieval_unavailable (transient, retried then reported),
+internal_error.
 """
 
 import hmac
@@ -66,6 +67,34 @@ def _default_retriever(query: str, top_k: int) -> list[dict]:
     return retrieve_chunks(query, top_k=top_k)
 
 
+def _default_table_provider() -> list[dict]:
+    from ragapp.models import Document
+    qs = Document.objects.filter(
+        status=Document.STATUS_READY,
+        file_type__in=[Document.FILE_TYPE_CSV, Document.FILE_TYPE_XLSX],
+    ).exclude(table_db_path="")
+    return [
+        {
+            "doc_id": d.id,
+            "title": d.title,
+            "file_type": d.file_type,
+            "row_count": d.row_count,
+            "schema_summary": d.schema_summary or {},
+        }
+        for d in qs
+    ]
+
+
+def _default_db_resolver(doc_id: int) -> str | None:
+    from ragapp.models import Document
+    doc = Document.objects.filter(
+        id=doc_id,
+        status=Document.STATUS_READY,
+        file_type__in=[Document.FILE_TYPE_CSV, Document.FILE_TYPE_XLSX],
+    ).exclude(table_db_path="").first()
+    return doc.table_db_path if doc else None
+
+
 def search_documents(
     query: str,
     top_k: int = 3,
@@ -95,4 +124,77 @@ def search_documents(
         return err.to_dict()
     except Exception as exc:  # unexpected: report, don't crash the server
         logger.exception("search_documents failed")
+        return ToolError("internal_error", f"Unexpected error: {type(exc).__name__}").to_dict()
+
+
+def list_tables(
+    api_key: str | None = None,
+    table_provider=None,
+) -> dict:
+    """List ready CSV/XLSX documents and their schema summaries (no file paths)."""
+    try:
+        check_api_key(api_key)
+        raw_tables = (table_provider or _default_table_provider)()
+        tables = [
+            {
+                "doc_id": t["doc_id"],
+                "title": t["title"],
+                "file_type": t["file_type"],
+                "row_count": t["row_count"],
+                "schema_summary": t.get("schema_summary") or {},
+            }
+            for t in raw_tables
+        ]
+        return {"ok": True, "count": len(tables), "tables": tables}
+    except ToolError as err:
+        return err.to_dict()
+    except Exception as exc:
+        logger.exception("list_tables failed")
+        return ToolError("internal_error", f"Unexpected error: {type(exc).__name__}").to_dict()
+
+
+def query_table(
+    doc_id: int,
+    sql: str,
+    api_key: str | None = None,
+    db_resolver=None,
+    max_rows: int | None = None,
+    timeout_sec: float | None = None,
+) -> dict:
+    """
+    Run a read-only SQLite SELECT/WITH query against a ready tabular document.
+    Resolves the database path strictly on the server from doc_id.
+    """
+    from services.table_store import TableQueryError, execute_readonly_sql
+
+    try:
+        check_api_key(api_key)
+
+        if isinstance(doc_id, bool) or not isinstance(doc_id, int) or doc_id <= 0:
+            raise ToolError("invalid_argument", "doc_id must be a positive integer.")
+        if not isinstance(sql, str) or not sql.strip():
+            raise ToolError("invalid_argument", "sql must be a non-empty string.")
+
+        db_path = (db_resolver or _default_db_resolver)(doc_id)
+        if not db_path:
+            raise ToolError("not_found", f"No ready tabular document found for doc_id={doc_id}.")
+
+        try:
+            res = execute_readonly_sql(db_path, sql, max_rows=max_rows, timeout_sec=timeout_sec)
+        except TableQueryError as exc:
+            raise ToolError("invalid_query", str(exc)) from exc
+
+        return {
+            "ok": True,
+            "doc_id": doc_id,
+            "sql": res.sql,
+            "columns": res.columns,
+            "rows": res.rows,
+            "row_count": res.row_count,
+            "truncated": res.truncated,
+        }
+    except ToolError as err:
+        return err.to_dict()
+    except Exception as exc:
+        logger.exception("query_table failed")
         return ToolError("internal_error", f"Unexpected error: {type(exc).__name__}").to_dict()

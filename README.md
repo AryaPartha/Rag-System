@@ -1,57 +1,57 @@
-# RAG System — Ask questions about your PDFs
+# RAG System — Ask questions about your PDFs, CSVs, and Excel files
 
-A Django web application that lets you upload PDF documents and chat with them using AI.
+A Django web application that lets you upload PDF, CSV, and Excel (`.xlsx`) documents and ask questions about them using AI.
 
-**Stack:** Django · ChromaDB · sentence-transformers · Groq (or OpenAI) · Docker
+**Stack:** Django 4.2 · SQLite · ChromaDB · sentence-transformers (`all-MiniLM-L6-v2`) · Groq (`openai/gpt-oss-20b` default) or OpenAI · LangGraph · MCP · Docker
 
 ---
 
 ## Quick start (local)
 
-### 1. Clone & create a virtual environment
+### 1. Create a virtual environment & install dependencies
 
 ```bash
-git clone <your-repo>
-cd ragproject
 python -m venv venv
-source venv/bin/activate        # Windows: venv\Scripts\activate
-```
-
-### 2. Install dependencies
-
-```bash
+venv\Scripts\activate            # Linux/macOS: source venv/bin/activate
 pip install -r requirements.txt
 ```
 
-### 3. Configure environment
+### 2. Configure environment
 
 ```bash
 cp .env.example .env
 ```
 
-Open `.env` and set at minimum:
+Set at minimum in `.env`:
 
-| Variable | What to put |
-|---|---|
-| `DJANGO_SECRET_KEY` | Any long random string |
-| `LLM_PROVIDER` | `groq` (free) or `openai` |
-| `GROQ_API_KEY` | From https://console.groq.com (free) |
-| `OPENAI_API_KEY` | From https://platform.openai.com (paid) |
+| Variable | Default | Notes |
+|---|---|---|
+| `DJANGO_SECRET_KEY` | `dev-secret-key-change-in-production` | Use a long random string in production |
+| `LLM_PROVIDER` | `groq` | `groq` or `openai` |
+| `GROQ_API_KEY` | *(empty)* | From https://console.groq.com |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Configurable Groq model |
+| `OPENAI_API_KEY` | *(empty)* | Only needed when `LLM_PROVIDER=openai` |
+| `OPENAI_MODEL` | `gpt-3.5-turbo` | Configurable OpenAI model |
+| `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Local, no embedding API key needed |
+| `CHUNK_SIZE` | `500` | Characters per text chunk |
+| `TOP_K` | `3` | Default chunks retrieved by `retrieve_chunks()` |
+| `MAX_UPLOAD_MB` | `10` | Server-side upload size limit |
+| `MAX_TABLE_ROWS` | `50000` | Max rows parsed/stored in SQLite per file |
+| `MAX_EMBED_ROWS` | `5000` | Max table rows embedded in ChromaDB (all rows stay in SQLite) |
+| `MAX_TABLE_SHEETS` | `20` | Max sheets per `.xlsx` workbook |
+| `MAX_ZIP_UNCOMPRESSED_MB` | `50` | Zip-bomb safety limit for `.xlsx` |
+| `SQL_TIMEOUT_SEC` | `2` | Read-only SQLite query timeout |
+| `SQL_MAX_ROWS` | `200` | Row cap for SQL query results (`truncated=True` when hit) |
+| `STALE_PROCESSING_MINUTES` | `15` | Timeout after which stuck `processing` jobs are marked `error` |
 
-### 4. Initialise the database
+### 3. Initialise the database & run
 
 ```bash
 python manage.py migrate
-python manage.py createsuperuser   # optional, for /admin
-```
-
-### 5. Run
-
-```bash
 python manage.py runserver
 ```
 
-Open http://localhost:8000 — upload a PDF, then go to /chat/ and start asking questions.
+Open http://127.0.0.1:8000 to upload `.pdf`, `.csv`, or `.xlsx` files (`.xls` is not supported), then go to `/chat/` to ask questions.
 
 ---
 
@@ -62,88 +62,53 @@ cp .env.example .env   # fill in your API keys
 docker compose up --build
 ```
 
-The app will be available at http://localhost:8000.
-
-Data (uploaded PDFs, ChromaDB index, SQLite) is persisted in local volumes.
+Runs a single Gunicorn web container serving Django on port `8000`, persisting `./media` (uploads and per-document SQLite table DBs), `./chroma_db`, and `./db.sqlite3`.
 
 ---
 
 ## How it works
 
-```
-Upload PDF
-    │
-    ▼
-Extract text (pypdf)
-    │
-    ▼
-Clean & chunk (~500 chars, 20% overlap)
-    │
-    ▼
-Embed chunks (sentence-transformers: all-MiniLM-L6-v2)
-    │
-    ▼
-Store in ChromaDB (local persistent vector store)
-    │
-    ▼
-User asks a question
-    │
-    ▼
-Embed question → cosine similarity search → top-3 chunks
-    │
-    ▼
-Build prompt: [context chunks] + [question]
-    │
-    ▼
-LLM (Groq llama3 or OpenAI GPT) generates answer
-    │
-    ▼
-Return answer + source citations to user
-```
+- **Database:** SQLite (`db.sqlite3`) for app metadata (`Document`, `ChatSession`, `ChatMessage`).
+- **Background ingestion:** Daemon `threading.Thread` per upload (`ragapp/views.py`), polling `/status/<id>/` every 2s. Stale `processing` jobs older than `STALE_PROCESSING_MINUTES` are automatically marked `error`. Partial ingestion failures clean up ChromaDB vectors and the document's `.sqlite` file.
+- **PDF path:**
+  1. Server validates extension (`.pdf`), size, and `%PDF-` magic bytes.
+  2. Extracts text with `pypdf>=7.0` (`extraction_mode="layout"`) and preserves line breaks.
+  3. Chunks by detected section headings (`EDUCATION`, `EXPERIENCE`, etc.), keeping each heading inside every chunk of that section (`chunk_by_sections()`).
+  4. Embeds with `all-MiniLM-L6-v2` into ChromaDB (`chroma_db/`).
+- **CSV / XLSX path:**
+  1. Server validates extension (`.csv`, `.xlsx`), size, magic bytes (`PK\x03\x04` for `.xlsx`), zip uncompressed size, sheet count, and row count.
+  2. Parses with `services/tabular_parser.py` without modifying cell values: leading-zero IDs (e.g. `00123`) stay strings, negative numbers stay numeric, `"NA"`/`"None"`/`"NULL"` stay verbatim text, unambiguous dates use ISO `YYYY-MM-DD`, ambiguous slash dates (e.g. `03/04/2026`) are left unparsed.
+  3. Saves all sheets (up to `MAX_TABLE_ROWS`) into a per-document SQLite file (`media/tables/doc_<id>.sqlite`) with sanitized, double-quoted identifiers.
+  4. Embeds up to `MAX_EMBED_ROWS` rows in batches into ChromaDB with `doc_type="table"`, `sheet`, and `row_number` metadata. The UI displays a notice when rows are truncated from embedding.
+- **Query routing (`services/router.py`):**
+  - Routes each question to **`sql`** or **`lookup`** (no `mixed` route).
+  - **`sql`:** Sends only the schema and up to 3 sample values per column to the LLM, prohibits unrequested filters, runs the SQL via `execute_readonly_sql()` (read-only URI `?mode=ro`, `PRAGMA query_only=ON`, strict `sqlite3.set_authorizer` allowlist, `SQLITE_LIMIT_LENGTH` 1 MB, `SQLITE_LIMIT_SQL_LENGTH` 16 KB, timeout, row cap, 1 repair retry), and explains only the returned rows while stating any filter applied and flagging truncation. Cell values are treated strictly as untrusted data.
+  - **`lookup`:** If the indexed corpus is `<= 8,000` characters (`FULL_TEXT_THRESHOLD_CHARS`), sends the full ordered document text directly to the LLM; otherwise runs hybrid BM25 + Chroma vector search with Reciprocal Rank Fusion (top 5). Prompts include today's date for duration questions.
+- **Chat UI (`ragapp/templates/ragapp/chat.html`):** Renders assistant Markdown (including saved history) sanitized with `DOMPurify` (with `textContent` fallback), keeps source text and SQL queries as `textContent`, and shows a collapsible **SQL query** toggle for SQL answers.
 
 ---
 
 ## Project structure
 
-```
-ragproject/
-├── config/              Django project settings & URLs
-│   ├── settings.py
-│   ├── urls.py
-│   └── wsgi.py
-├── ragapp/              Main Django app
-│   ├── models.py        Document, ChatSession, ChatMessage
-│   ├── views.py         Upload, delete, chat, ask (AJAX)
-│   ├── urls.py
-│   ├── admin.py
-│   └── templates/
-│       └── ragapp/
-│           ├── base.html
-│           ├── index.html   Document management UI
-│           └── chat.html    Chat UI
+```text
+├── config/                 Django settings & URLs (SQLite)
+├── ragapp/                 Models (Document, ChatSession, ChatMessage), views, templates
 ├── services/
-│   └── rag_pipeline.py  Core RAG logic (ingest + query)
-├── manage.py
+│   ├── rag_pipeline.py     PDF/tabular ingestion, batched ChromaDB, hybrid BM25+vector, LLM calls
+│   ├── tabular_parser.py   CSV & XLSX parser, limits, schema summaries
+│   ├── table_store.py      Per-document SQLite store & read-only sandboxed executor
+│   └── router.py           Question router ("sql" | "lookup"), SQL generation/retry, explanation
+├── mcp_server/
+│   ├── server.py           MCP stdio server (search_documents, list_tables, query_table)
+│   └── tools.py            Tool logic, shared-secret auth, retries, structured errors
+├── agent/
+│   └── graph.py            LangGraph retrieve -> answer -> check loop with bounded retry
+├── evaluation/             Sample corpus (txt, csv, xlsx), golden datasets, eval runner
+├── tests/                  pytest suite (unit, sandbox, upload, PDF retrieval, M5, MCP, golden)
+├── .github/workflows/ci.yml
 ├── requirements.txt
-├── Dockerfile
-├── docker-compose.yml
-└── .env.example
+└── requirements-dev.txt
 ```
-
----
-
-## Configuration
-
-All tunable parameters live in `.env`:
-
-| Variable | Default | Notes |
-|---|---|---|
-| `LLM_PROVIDER` | `groq` | `groq` or `openai` |
-| `GROQ_MODEL` | `openai/gpt-oss-20b` | Fast & free |
-| `OPENAI_MODEL` | `gpt-3.5-turbo` | |
-| `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Local, no API needed |
-| `CHUNK_SIZE` | `500` | Characters per chunk |
-| `TOP_K` | `3` | Chunks retrieved per query |
 
 ---
 
@@ -152,76 +117,47 @@ All tunable parameters live in `.env`:
 | Method | URL | Description |
 |---|---|---|
 | GET | `/` | Document list & upload form |
-| POST | `/upload/` | Upload & ingest a PDF |
-| POST | `/delete/<id>/` | Remove a document |
-| GET | `/status/<id>/` | Polling — JSON status of ingestion |
+| POST | `/upload/` | Upload & ingest a `.pdf`, `.csv`, or `.xlsx` |
+| POST | `/delete/<id>/` | Remove file, ChromaDB vectors, and `.sqlite` table DB |
+| GET | `/status/<id>/` | JSON status (`status`, `file_type`, `chunk_count`, `row_count`, `embedded_rows`, `embedding_truncated`, `error_message`) |
 | GET | `/chat/` | Chat UI |
-| POST | `/ask/` | AJAX — `{question}` → `{answer, sources}` |
-| POST | `/chat/clear/` | Clear current session |
+| POST | `/ask/` | JSON `{question}` → `{answer, sources, route, query_used, truncated, table_result}` |
+| POST | `/chat/clear/` | Clear current chat session |
 
 ---
 
-## Getting a free Groq API key
-
-1. Go to https://console.groq.com
-2. Sign up (free)
-3. Create an API key
-4. Paste it into `.env` as `GROQ_API_KEY`
-
-Groq runs Llama 3 at ~500 tokens/second — very fast, and the free tier is generous.
-
----
-
-## Extending the project
-
-- **Multiple file types** — swap `pypdf` for `unstructured` to handle Word docs, HTML, etc.
-- **Better chunking** — use LangChain's `RecursiveCharacterTextSplitter` for smarter splits
-- **Re-ranking** — add a cross-encoder after retrieval for higher precision
-- **Streaming responses** — use Server-Sent Events with the Groq/OpenAI streaming API
-- **Authentication** — add `django-allauth` for user accounts
-- **Production DB** — swap SQLite for PostgreSQL in `settings.py`
-
----
-
-## Testing, evaluation, MCP tool and agent
-
-### Run the tests
+## Testing & evaluation
 
 ```bash
 pip install -r requirements-dev.txt
-pytest
+MCP_API_KEY=test pytest -q     # PowerShell: $env:MCP_API_KEY="test"; pytest -q
 ```
 
-The suite covers chunking unit tests, a **golden-dataset retrieval regression suite**, the MCP tool, and the LangGraph agent. CI (`.github/workflows/ci.yml`) runs it on every push and uploads an evaluation report.
-
-### Golden-dataset evaluation
-
-`evaluation/golden_dataset.json` holds question → expected-source pairs over a small sample corpus (`evaluation/corpus/`). A case passes when one of the top-k retrieved chunks comes from the expected source **and** contains the expected phrase, so a change to chunking, the embedding model or retrieval that pushes the right passage out of the top-k fails the build.
+All tests run without real LLM API calls (CI uses `RAG_EMBEDDER=real` for retrieval regression and mocks all LLM calls).
 
 ```bash
-python -m evaluation.run_eval --chunk-sizes 300,500,800   # compare chunk sizes
+python -m evaluation.run_eval --chunk-sizes 300,500,800
 ```
 
-Add your own cases as you add documents. The thresholds in the JSON file (`source_hit_rate`, `chunk_hit_rate`) are starting points: calibrate them after your first real run.
+---
 
-### MCP tool server
-
-`mcp_server/` exposes the document index as an MCP tool, `search_documents(query, top_k, api_key)`.
+## MCP tool server
 
 ```bash
 MCP_API_KEY=your-secret python -m mcp_server.server    # stdio transport
 ```
 
-| | |
-|---|---|
-| **Input** | `query` (1–1000 chars), `top_k` (1–10, default 3), `api_key` (must equal `MCP_API_KEY`) |
-| **Success** | `{"ok": true, "count": n, "results": [{"title", "text", "score", "doc_id"}]}` |
-| **Failure** | `{"ok": false, "error": {"code", "message", "retryable"}}` |
+| Tool | Inputs | Description |
+|---|---|---|
+| `search_documents` | `query` (1–1000 chars), `top_k` (1–10, default 3), `api_key` | Cosine search over ChromaDB chunks |
+| `list_tables` | `api_key` | Lists ready CSV/XLSX documents and schema summaries (no file paths) |
+| `query_table` | `doc_id` (positive int), `sql`, `api_key` | Resolves DB path server-side and runs `execute_readonly_sql()` |
 
-Failure cases: `unauthorized`, `server_misconfigured` (no `MCP_API_KEY` on the server), `invalid_argument`, `retrieval_unavailable` (transient errors retried 3× with exponential backoff, then reported as retryable), `internal_error` (details are logged, not returned).
+All tools return `{"ok": true, ...}` or `{"ok": false, "error": {"code", "message", "retryable"}}`.
+Error codes: `unauthorized`, `server_misconfigured`, `invalid_argument`, `not_found`, `invalid_query`, `retrieval_unavailable`, `internal_error`.
 
-The API key is a simple shared secret passed as a tool argument, suited to local or internal use. For a networked deployment, move authentication to the transport.
+---
 
-### LangGraph agent
+## LangGraph agent
 
-`agent/graph.py` is a `retrieve → answer → check` graph. If the answer is not grounded in the retrieved context (a lexical heuristic, not an LLM judge), it retries once with a wider `top_k`, then stops. The retriever and LLM are injected, so the graph is tested without network access. `make_tool_retriever()` connects the agent to the same tool logic the MCP server exposes.
+`agent/graph.py` implements a single `retrieve → answer → check` LangGraph workflow with a lexical grounding heuristic and one bounded retry (`top_k + 2`). `make_tool_retriever()` connects it to `mcp_server.tools.search_documents`.

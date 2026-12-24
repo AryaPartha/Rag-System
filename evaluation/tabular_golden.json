@@ -1,0 +1,37 @@
+{
+  "description": "Deterministic golden-dataset SQL cases over evaluation/corpus/demo_orders.csv and demo_shop.xlsx.",
+  "cases": [
+    {
+      "id": "csv-total-sales",
+      "file": "demo_orders.csv",
+      "doc_id": 101,
+      "sql": "SELECT SUM(total) AS total_sales FROM d101_demo_orders",
+      "expected_columns": ["total_sales"],
+      "expected_rows": [[99750]]
+    },
+    {
+      "id": "csv-sales-by-region",
+      "file": "demo_orders.csv",
+      "doc_id": 101,
+      "sql": "SELECT region, SUM(total) AS sales FROM d101_demo_orders GROUP BY region ORDER BY region",
+      "expected_columns": ["region", "sales"],
+      "expected_rows": [["East", 250], ["NA", 64000], ["North", 10500], ["South", 19500], ["West", 5500]]
+    },
+    {
+      "id": "csv-lookup-by-order-id",
+      "file": "demo_orders.csv",
+      "doc_id": 101,
+      "sql": "SELECT order_id, customer_id, product, total FROM d101_demo_orders WHERE order_id = '00101'",
+      "expected_columns": ["order_id", "customer_id", "product", "total"],
+      "expected_rows": [["00101", "C001", "Keyboard", 1500]]
+    },
+    {
+      "id": "xlsx-two-sheet-join",
+      "file": "demo_shop.xlsx",
+      "doc_id": 102,
+      "sql": "SELECT c.name, SUM(o.total) AS revenue FROM d102_orders o JOIN d102_customers c ON o.customer_id = c.customer_id GROUP BY c.name ORDER BY revenue DESC",
+      "expected_columns": ["name", "revenue"],
+      "expected_rows": [["Bob Patel", 300.0], ["Alice Sharma", 100.0]]
+    }
+  ]
+}
