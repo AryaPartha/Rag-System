@@ -588,6 +588,7 @@ def build_prompt(question: str, chunks: list[dict], today: dt.date | None = None
     return f"""You are a helpful assistant that answers questions based on the provided documents.
 Today's date is {current_date}. Use it when calculating durations involving "Present" or "Current".
 Use ONLY the information from the context below. If the answer is not in the context, say so clearly.
+Keep answers concise and direct. Use Markdown tables only when presenting tabular data.
 
 CONTEXT:
 {context}
