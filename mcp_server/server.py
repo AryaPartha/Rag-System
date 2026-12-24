@@ -40,5 +40,38 @@ def search_documents(query: str, top_k: int = 3, api_key: str = "") -> dict:
     return tools.search_documents(query, top_k=top_k, api_key=api_key)
 
 
+@mcp.tool()
+def list_tables(api_key: str = "") -> dict:
+    """List ready CSV and XLSX documents along with their schema summaries.
+
+    Args:
+        api_key: Shared secret; must match the server's MCP_API_KEY.
+
+    Returns:
+        {"ok": true, "count": n, "tables": [{"doc_id", "title", "file_type", "row_count", "schema_summary"}]}
+        or {"ok": false, "error": {"code", "message", "retryable"}}.
+    """
+    return tools.list_tables(api_key=api_key)
+
+
+@mcp.tool()
+def query_table(doc_id: int, sql: str, api_key: str = "") -> dict:
+    """Execute a read-only SQLite SELECT/WITH query against a tabular document by doc_id.
+
+    The database path is always resolved on the server from doc_id; file paths
+    are never accepted.
+
+    Args:
+        doc_id: Positive integer ID of a ready CSV/XLSX document.
+        sql: Single read-only SQLite SELECT or WITH query.
+        api_key: Shared secret; must match the server's MCP_API_KEY.
+
+    Returns:
+        {"ok": true, "doc_id", "sql", "columns", "rows", "row_count", "truncated"}
+        or {"ok": false, "error": {"code", "message", "retryable"}}.
+    """
+    return tools.query_table(doc_id, sql, api_key=api_key)
+
+
 if __name__ == "__main__":
     mcp.run()

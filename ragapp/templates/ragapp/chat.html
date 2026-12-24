@@ -66,7 +66,17 @@
     font-size: 14px;
     line-height: 1.65;
     max-width: 560px;
+    overflow-x: auto;
   }
+  .msg-bubble p { margin: 0 0 0.5rem; }
+  .msg-bubble p:last-child { margin-bottom: 0; }
+  .msg-bubble ul, .msg-bubble ol { margin: 0.25rem 0 0.5rem 1.25rem; }
+  .msg-bubble table { border-collapse: collapse; width: 100%; margin: 0.5rem 0; font-size: 12px; }
+  .msg-bubble th, .msg-bubble td { border: 1px solid var(--border); padding: 4px 8px; text-align: left; }
+  .msg-bubble th { background: var(--surface2); font-weight: 600; }
+  .msg-bubble code { font-family: var(--mono); font-size: 12px; background: var(--surface2); padding: 1px 4px; border-radius: 4px; }
+  .msg-bubble pre { background: var(--surface2); padding: 8px; border-radius: 6px; overflow-x: auto; margin: 0.5rem 0; }
+  .msg-bubble pre code { background: none; padding: 0; }
   .message.user .msg-bubble {
     background: var(--accent-dim);
     border-color: rgba(0,212,170,0.25);
@@ -207,7 +217,15 @@
   <!-- Main messages area -->
   <div class="messages-col">
     <div class="messages-header">
-      <h2>Chat with your documents</h2>
+      <div style="display:flex; align-items:center; gap:12px;">
+        <h2>Chat with your documents</h2>
+        <select id="doc-selector" style="background:var(--surface2); color:var(--text); border:1px solid var(--border); border-radius:6px; padding:4px 8px; font-size:12px; font-family:var(--mono);">
+          <option value="">All documents</option>
+          {% for d in ready_docs %}
+            <option value="{{ d.id }}">{{ d.title }} ({{ d.file_type|upper }})</option>
+          {% endfor %}
+        </select>
+      </div>
       <form method="post" action="/chat/clear/" style="margin:0">
         {% csrf_token %}
         <button class="btn btn-ghost" type="submit" style="padding:5px 10px; font-size:12px;">Clear chat</button>
@@ -229,7 +247,22 @@
         <div class="message {{ msg.role }}">
           <div class="msg-avatar">{% if msg.role == 'user' %}you{% else %}ai{% endif %}</div>
           <div>
-            <div class="msg-bubble">{{ msg.content }}</div>
+            <div class="msg-bubble{% if msg.role == 'assistant' %} md-content{% endif %}">{{ msg.content }}</div>
+            {% if msg.role == 'assistant' and msg.metadata.method_label %}
+              <div style="margin-top:6px; font-size:11px; color:var(--muted); font-family:var(--mono);">
+                {{ msg.metadata.method_label }}{% if msg.metadata.files %} · {{ msg.metadata.files|join:", " }}{% endif %}{% if msg.metadata.truncated %} · truncated{% endif %}
+              </div>
+            {% endif %}
+            {% if msg.role == 'assistant' and msg.metadata.query_used %}
+              <div class="sources">
+                <button class="sources-toggle" onclick="toggleSources(this)">▶ SQL query{% if msg.metadata.truncated %} (truncated){% endif %}</button>
+                <div class="source-chips" style="display:none;">
+                  <div class="source-chip">
+                    <pre style="margin:0; white-space:pre-wrap;">{{ msg.metadata.query_used }}</pre>
+                  </div>
+                </div>
+              </div>
+            {% endif %}
             {% if msg.role == 'assistant' and msg.sources %}
               <div class="sources">
                 <button class="sources-toggle" onclick="toggleSources(this)">▶ {{ msg.sources|length }} source{{ msg.sources|length|pluralize }}</button>
@@ -295,12 +328,32 @@
 
 </div>
 
+<script src="https://cdn.jsdelivr.net/npm/marked@12/marked.min.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/dompurify@3/dist/purify.min.js" crossorigin="anonymous"></script>
 <script>
 const input   = document.getElementById('question-input');
 const sendBtn = document.getElementById('send-btn');
 const body    = document.getElementById('messages-body');
 const typing  = document.getElementById('typing-bubble');
 const empty   = document.getElementById('empty-state');
+
+function renderMarkdownSafe(el, raw) {
+  const text = String(raw ?? '');
+  if (window.marked && window.DOMPurify) {
+    const html = window.marked.parse(text, { breaks: true, gfm: true });
+    el.innerHTML = window.DOMPurify.sanitize(html, {
+      FORBID_TAGS: ['script', 'style', 'iframe', 'object', 'embed', 'form'],
+      FORBID_ATTR: ['onerror', 'onload', 'onclick', 'onmouseover', 'onfocus', 'onblur'],
+    });
+  } else {
+    el.textContent = text;
+  }
+}
+
+// Render saved assistant messages with sanitized Markdown on page load.
+document.querySelectorAll('.md-content').forEach(el => {
+  renderMarkdownSafe(el, el.textContent);
+});
 
 // Auto-resize textarea
 input.addEventListener('input', () => {
@@ -326,7 +379,7 @@ function toggleSources(btn) {
   btn.textContent = (hidden ? '▼' : '▶') + btn.textContent.slice(1);
 }
 
-function addMessage(role, content, sources=[]) {
+function addMessage(role, content, sources=[], meta={}) {
   if (empty) empty.remove();
 
   const wrap = document.createElement('div');
@@ -338,8 +391,48 @@ function addMessage(role, content, sources=[]) {
   const inner = document.createElement('div');
   const bubble = document.createElement('div');
   bubble.className = 'msg-bubble';
-  bubble.textContent = content;
+  if (role === 'assistant') {
+    renderMarkdownSafe(bubble, content);
+  } else {
+    bubble.textContent = content;
+  }
   inner.appendChild(bubble);
+
+  if (role === 'assistant' && meta && meta.method_label) {
+    const labelDiv = document.createElement('div');
+    labelDiv.style.marginTop = '6px';
+    labelDiv.style.fontSize = '11px';
+    labelDiv.style.color = 'var(--muted)';
+    labelDiv.style.fontFamily = 'var(--mono)';
+    const parts = [meta.method_label];
+    if (Array.isArray(meta.files) && meta.files.length > 0) parts.push(meta.files.join(', '));
+    if (meta.truncated) parts.push('truncated');
+    labelDiv.textContent = parts.join(' · ');
+    inner.appendChild(labelDiv);
+  }
+
+  if (role === 'assistant' && meta && meta.query_used) {
+    const sqlDiv = document.createElement('div');
+    sqlDiv.className = 'sources';
+    const sqlToggle = document.createElement('button');
+    sqlToggle.className = 'sources-toggle';
+    sqlToggle.textContent = meta.truncated ? '▶ SQL query (truncated)' : '▶ SQL query';
+    sqlToggle.onclick = function() { toggleSources(this); };
+    const sqlBox = document.createElement('div');
+    sqlBox.className = 'source-chips';
+    sqlBox.style.display = 'none';
+    const chip = document.createElement('div');
+    chip.className = 'source-chip';
+    const pre = document.createElement('pre');
+    pre.style.margin = '0';
+    pre.style.whiteSpace = 'pre-wrap';
+    pre.textContent = meta.query_used;
+    chip.appendChild(pre);
+    sqlBox.appendChild(chip);
+    sqlDiv.appendChild(sqlToggle);
+    sqlDiv.appendChild(sqlBox);
+    inner.appendChild(sqlDiv);
+  }
 
   if (role === 'assistant' && sources.length > 0) {
     const srcDiv = document.createElement('div');
@@ -354,12 +447,20 @@ function addMessage(role, content, sources=[]) {
     sources.forEach(s => {
       const chip = document.createElement('div');
       chip.className = 'source-chip';
-      chip.innerHTML = `
-        <div class="source-chip-title">
-          <span>${s.title}</span>
-          <span class="source-chip-score">${s.score}</span>
-        </div>
-        <div class="source-chip-text">${s.text.slice(0, 200)}</div>`;
+      const titleRow = document.createElement('div');
+      titleRow.className = 'source-chip-title';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = s.title ?? '';
+      const scoreSpan = document.createElement('span');
+      scoreSpan.className = 'source-chip-score';
+      scoreSpan.textContent = s.score ?? '';
+      titleRow.appendChild(titleSpan);
+      titleRow.appendChild(scoreSpan);
+      const textDiv = document.createElement('div');
+      textDiv.className = 'source-chip-text';
+      textDiv.textContent = String(s.text ?? '').slice(0, 200);
+      chip.appendChild(titleRow);
+      chip.appendChild(textDiv);
       chips.appendChild(chip);
     });
     srcDiv.appendChild(toggle);
@@ -386,15 +487,24 @@ async function sendMessage() {
   typing.style.display = 'flex';
   scrollToBottom();
 
+  const selector = document.getElementById('doc-selector');
+  const docId = selector && selector.value ? Number(selector.value) : null;
+
   try {
     const res = await fetch('/ask/', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-CSRFToken': getCookie('csrftoken') },
-      body: JSON.stringify({ question: q }),
+      body: JSON.stringify({ question: q, doc_id: docId }),
     });
     const data = await res.json();
     typing.style.display = 'none';
-    addMessage('assistant', data.answer || data.error, data.sources || []);
+    addMessage('assistant', data.answer || data.error, data.sources || [], {
+      route: data.route,
+      method_label: data.method_label,
+      files: data.files,
+      query_used: data.query_used,
+      truncated: data.truncated,
+    });
   } catch (err) {
     typing.style.display = 'none';
     addMessage('assistant', 'Network error. Please try again.');

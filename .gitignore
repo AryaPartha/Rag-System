@@ -13,3 +13,4 @@ build/
 .venv/
 venv/
 .env.example
+evaluation/report.json

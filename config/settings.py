@@ -80,7 +80,18 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL", "all-MiniLM-L6-v2")
 LLM_PROVIDER = os.getenv("LLM_PROVIDER", "groq")          # "groq" or "openai"
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "")
 OPENAI_API_KEY = os.getenv("OPENAI_API_KEY", "")
-GROQ_MODEL = os.getenv("GROQ_MODEL", "llama3-8b-8192")
+GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-20b")
 OPENAI_MODEL = os.getenv("OPENAI_MODEL", "gpt-3.5-turbo")
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "500"))
 TOP_K = int(os.getenv("TOP_K", "3"))
+
+# Tabular (CSV / XLSX) ingestion & query limits
+TABLES_DIR = BASE_DIR / "media" / "tables"
+MAX_UPLOAD_MB = int(os.getenv("MAX_UPLOAD_MB", "10"))
+MAX_TABLE_ROWS = int(os.getenv("MAX_TABLE_ROWS", "50000"))
+MAX_EMBED_ROWS = int(os.getenv("MAX_EMBED_ROWS", "5000"))
+MAX_TABLE_SHEETS = int(os.getenv("MAX_TABLE_SHEETS", "20"))
+MAX_ZIP_UNCOMPRESSED_MB = int(os.getenv("MAX_ZIP_UNCOMPRESSED_MB", "50"))
+SQL_TIMEOUT_SEC = float(os.getenv("SQL_TIMEOUT_SEC", "2"))
+SQL_MAX_ROWS = int(os.getenv("SQL_MAX_ROWS", "200"))
+STALE_PROCESSING_MINUTES = int(os.getenv("STALE_PROCESSING_MINUTES", "15"))
