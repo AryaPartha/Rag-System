@@ -354,12 +354,20 @@ function addMessage(role, content, sources=[]) {
     sources.forEach(s => {
       const chip = document.createElement('div');
       chip.className = 'source-chip';
-      chip.innerHTML = `
-        <div class="source-chip-title">
-          <span>${s.title}</span>
-          <span class="source-chip-score">${s.score}</span>
-        </div>
-        <div class="source-chip-text">${s.text.slice(0, 200)}</div>`;
+      const titleRow = document.createElement('div');
+      titleRow.className = 'source-chip-title';
+      const titleSpan = document.createElement('span');
+      titleSpan.textContent = s.title ?? '';
+      const scoreSpan = document.createElement('span');
+      scoreSpan.className = 'source-chip-score';
+      scoreSpan.textContent = s.score ?? '';
+      titleRow.appendChild(titleSpan);
+      titleRow.appendChild(scoreSpan);
+      const textDiv = document.createElement('div');
+      textDiv.className = 'source-chip-text';
+      textDiv.textContent = String(s.text ?? '').slice(0, 200);
+      chip.appendChild(titleRow);
+      chip.appendChild(textDiv);
       chips.appendChild(chip);
     });
     srcDiv.appendChild(toggle);

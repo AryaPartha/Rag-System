@@ -139,7 +139,7 @@ All tunable parameters live in `.env`:
 | Variable | Default | Notes |
 |---|---|---|
 | `LLM_PROVIDER` | `groq` | `groq` or `openai` |
-| `GROQ_MODEL` | `llama3-8b-8192` | Fast & free |
+| `GROQ_MODEL` | `openai/gpt-oss-20b` | Fast & free |
 | `OPENAI_MODEL` | `gpt-3.5-turbo` | |
 | `EMBEDDING_MODEL` | `all-MiniLM-L6-v2` | Local, no API needed |
 | `CHUNK_SIZE` | `500` | Characters per chunk |
