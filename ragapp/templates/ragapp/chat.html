@@ -356,7 +356,7 @@ function toggleSources(btn) {
   btn.textContent = (hidden ? '▼' : '▶') + btn.textContent.slice(1);
 }
 
-function addMessage(role, content, sources=[]) {
+function addMessage(role, content, sources=[], meta={}) {
   if (empty) empty.remove();
 
   const wrap = document.createElement('div');
@@ -374,6 +374,29 @@ function addMessage(role, content, sources=[]) {
     bubble.textContent = content;
   }
   inner.appendChild(bubble);
+
+  if (role === 'assistant' && meta && meta.query_used) {
+    const sqlDiv = document.createElement('div');
+    sqlDiv.className = 'sources';
+    const sqlToggle = document.createElement('button');
+    sqlToggle.className = 'sources-toggle';
+    sqlToggle.textContent = meta.truncated ? '▶ SQL query (truncated)' : '▶ SQL query';
+    sqlToggle.onclick = function() { toggleSources(this); };
+    const sqlBox = document.createElement('div');
+    sqlBox.className = 'source-chips';
+    sqlBox.style.display = 'none';
+    const chip = document.createElement('div');
+    chip.className = 'source-chip';
+    const pre = document.createElement('pre');
+    pre.style.margin = '0';
+    pre.style.whiteSpace = 'pre-wrap';
+    pre.textContent = meta.query_used;
+    chip.appendChild(pre);
+    sqlBox.appendChild(chip);
+    sqlDiv.appendChild(sqlToggle);
+    sqlDiv.appendChild(sqlBox);
+    inner.appendChild(sqlDiv);
+  }
 
   if (role === 'assistant' && sources.length > 0) {
     const srcDiv = document.createElement('div');
@@ -436,7 +459,11 @@ async function sendMessage() {
     });
     const data = await res.json();
     typing.style.display = 'none';
-    addMessage('assistant', data.answer || data.error, data.sources || []);
+    addMessage('assistant', data.answer || data.error, data.sources || [], {
+      route: data.route,
+      query_used: data.query_used,
+      truncated: data.truncated,
+    });
   } catch (err) {
     typing.style.display = 'none';
     addMessage('assistant', 'Network error. Please try again.');

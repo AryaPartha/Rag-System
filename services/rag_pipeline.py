@@ -628,20 +628,82 @@ def call_llm(prompt: str) -> str:
         raise ValueError(f"Unknown LLM provider: {provider!r}. Use 'groq' or 'openai'.")
 
 
-def answer_question(question: str) -> dict:
+def _get_ready_tabular_docs() -> list[dict]:
+    """Fetch ready CSV/XLSX documents with SQLite table paths."""
+    try:
+        from ragapp.models import Document
+        qs = Document.objects.filter(
+            status=Document.STATUS_READY,
+            file_type__in=[Document.FILE_TYPE_CSV, Document.FILE_TYPE_XLSX],
+        ).exclude(table_db_path="")
+        return [
+            {
+                "id": d.id,
+                "title": d.title,
+                "file_type": d.file_type,
+                "table_db_path": d.table_db_path,
+                "row_count": d.row_count,
+                "schema_summary": d.schema_summary or {},
+            }
+            for d in qs
+        ]
+    except Exception:
+        return []
+
+
+def answer_question(question: str, llm_fn=None) -> dict:
     """
     Full RAG query pipeline.
 
-    For small corpora (<= FULL_TEXT_THRESHOLD_CHARS, default 8,000), sends the
-    full document text directly to the LLM. For larger corpora, uses hybrid
-    BM25 + vector search (top 5).
+    Routes each question to either:
+      - "sql": read-only SQLite query over CSV/XLSX tables (with 1 repair retry)
+      - "lookup": full-text fast path (<= FULL_TEXT_THRESHOLD_CHARS) or hybrid
+        BM25 + vector search (top 5)
 
     Returns:
         {
             "answer": str,
-            "sources": [{"title": str, "text": str, "score": float}, ...]
+            "sources": [{"title": str, "text": str, "score": float}, ...],
+            "route": "sql" | "lookup",
+            "query_used": str,
+            "truncated": bool,
+            "table_result": dict | None,
         }
     """
+    from services.router import explain_sql_result, generate_and_run_sql, route_question
+
+    llm = llm_fn or call_llm
+    tabular_docs = _get_ready_tabular_docs()
+    decision = route_question(question, tabular_docs, llm)
+
+    if decision["route"] == "sql" and decision["doc_id"] is not None:
+        target = next((d for d in tabular_docs if d["id"] == decision["doc_id"]), None)
+        if target is not None:
+            sql_res = generate_and_run_sql(question, target, llm)
+            answer = explain_sql_result(question, target["title"], sql_res, llm)
+            if sql_res.truncated and "truncat" not in answer.lower():
+                answer += f"\n\n*(Note: results truncated to the first {sql_res.row_count} rows.)*"
+            table_payload = {
+                "columns": sql_res.columns,
+                "rows": sql_res.rows,
+                "row_count": sql_res.row_count,
+                "truncated": sql_res.truncated,
+            }
+            sources = [{
+                "title": target["title"],
+                "text": f"SQL returned {sql_res.row_count} row(s)"
+                + (" (truncated)" if sql_res.truncated else ""),
+                "score": 1.0,
+            }]
+            return {
+                "answer": answer,
+                "sources": sources,
+                "route": "sql",
+                "query_used": sql_res.sql,
+                "truncated": sql_res.truncated,
+                "table_result": table_payload,
+            }
+
     full_chunks = _get_full_text_chunks_if_small()
     if full_chunks is not None:
         chunks = full_chunks
@@ -650,13 +712,24 @@ def answer_question(question: str) -> dict:
 
     if not chunks:
         return {
-            "answer": "No documents have been uploaded yet. Please upload a PDF first.",
+            "answer": "No documents have been uploaded yet. Please upload a PDF, CSV, or XLSX first.",
             "sources": [],
+            "route": "lookup",
+            "query_used": "",
+            "truncated": False,
+            "table_result": None,
         }
 
     prompt = build_prompt(question, chunks)
-    answer = call_llm(prompt)
+    answer = llm(prompt)
 
     sources = [{"title": c["title"], "text": c["text"][:300], "score": c["score"]} for c in chunks]
 
-    return {"answer": answer, "sources": sources}
+    return {
+        "answer": answer,
+        "sources": sources,
+        "route": "lookup",
+        "query_used": "",
+        "truncated": False,
+        "table_result": None,
+    }

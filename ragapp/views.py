@@ -236,11 +236,20 @@ def ask(request):
     # Save user message
     ChatMessage.objects.create(session=session, role=ChatMessage.ROLE_USER, content=question)
 
+    route = "lookup"
+    query_used = ""
+    truncated = False
+    table_result = None
+
     try:
         from services.rag_pipeline import answer_question
         result = answer_question(question)
         answer = result["answer"]
         sources = result["sources"]
+        route = result.get("route", "lookup")
+        query_used = result.get("query_used", "")
+        truncated = bool(result.get("truncated", False))
+        table_result = result.get("table_result")
     except Exception as exc:
         logger.exception("RAG pipeline error")
         answer = f"Sorry, an error occurred: {exc}"
@@ -254,7 +263,14 @@ def ask(request):
         sources=sources,
     )
 
-    return JsonResponse({"answer": answer, "sources": sources})
+    return JsonResponse({
+        "answer": answer,
+        "sources": sources,
+        "route": route,
+        "query_used": query_used,
+        "truncated": truncated,
+        "table_result": table_result,
+    })
 
 
 @require_POST
