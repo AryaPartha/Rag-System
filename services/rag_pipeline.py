@@ -160,6 +160,53 @@ def ingest_text(doc_id: int, title: str, text: str, chunk_size: int | None = Non
     return len(chunks)
 
 
+def ingest_records(
+    doc_id: int,
+    title: str,
+    records: list[dict],
+    batch_size: int = 256,
+) -> int:
+    """
+    Embed and store pre-formatted records in ChromaDB in batches.
+    Each record is {"text": str, "metadata": dict}.
+    Removes any old chunks for doc_id first (re-ingestion support).
+    """
+    embedder = _get_embedder()
+    collection = _get_collection()
+
+    try:
+        existing = collection.get(where={"doc_id": doc_id})
+        if existing["ids"]:
+            collection.delete(ids=existing["ids"])
+            logger.info("  Removed %d old chunks", len(existing["ids"]))
+    except Exception:
+        pass
+
+    if not records:
+        return 0
+
+    stored = 0
+    for start in range(0, len(records), batch_size):
+        batch = records[start:start + batch_size]
+        texts = [r["text"] for r in batch]
+        ids = [f"doc{doc_id}_chunk{start + i}" for i in range(len(batch))]
+        metadatas = []
+        for i, r in enumerate(batch):
+            meta = {"doc_id": doc_id, "title": title, "chunk_index": start + i}
+            extra = r.get("metadata") or {}
+            for k, v in extra.items():
+                if v is not None:
+                    meta[k] = v
+            metadatas.append(meta)
+
+        vectors = embedder.encode(texts, show_progress_bar=False).tolist()
+        collection.add(documents=texts, embeddings=vectors, ids=ids, metadatas=metadatas)
+        stored += len(batch)
+
+    logger.info("  Stored %d chunks/rows in ChromaDB", stored)
+    return stored
+
+
 def ingest_document(doc_id: int, title: str, file_path: str) -> int:
     """
     Full ingestion pipeline for one PDF document.
@@ -168,6 +215,76 @@ def ingest_document(doc_id: int, title: str, file_path: str) -> int:
     logger.info("Ingesting document %d: %s", doc_id, title)
     raw = extract_text_from_pdf(file_path)
     return ingest_text(doc_id, title, raw)
+
+
+def _format_row_text(sheet_name: str, row_number: int, col_names: list[str], values: tuple) -> str:
+    parts = [f"Sheet: {sheet_name}", f"row: {row_number}"]
+    for name, val in zip(col_names, values):
+        if val is None or (isinstance(val, str) and val == ""):
+            continue
+        parts.append(f"{name}: {val}")
+    return " | ".join(parts)
+
+
+def ingest_tabular_document(doc_id: int, title: str, file_path: str) -> dict:
+    """
+    Parse a CSV/XLSX file, persist all sheets into SQLite, and embed up to
+    settings.MAX_EMBED_ROWS rows in ChromaDB in batches.
+    Cleans up partial Chroma vectors and the SQLite file on any failure.
+    """
+    from services.table_store import delete_table_db, save_workbook_to_sqlite
+    from services.tabular_parser import parse_tabular_file
+
+    max_embed_rows = int(getattr(settings, "MAX_EMBED_ROWS", 5000))
+    logger.info("Ingesting tabular document %d: %s", doc_id, title)
+
+    workbook = parse_tabular_file(file_path, doc_id=doc_id)
+    db_path = save_workbook_to_sqlite(workbook, doc_id=doc_id)
+
+    try:
+        records: list[dict] = []
+        for sheet in workbook.sheets:
+            if len(records) >= max_embed_rows:
+                break
+            col_names = [c["name"] for c in sheet.columns]
+            remaining = max_embed_rows - len(records)
+            if sheet.row_count == 0 or remaining <= 0:
+                continue
+            col_lists = [sheet.df[name].tolist() for name in col_names]
+            for row_idx, raw_row in enumerate(zip(*col_lists), start=1):
+                if row_idx > remaining:
+                    break
+                text = _format_row_text(sheet.sheet_name, row_idx, col_names, raw_row)
+                records.append({
+                    "text": text,
+                    "metadata": {
+                        "doc_type": "table",
+                        "sheet": sheet.sheet_name,
+                        "row_number": row_idx,
+                    },
+                })
+
+        chunk_count = ingest_records(doc_id, title, records)
+    except Exception:
+        delete_document_chunks(doc_id)
+        delete_table_db(doc_id, db_path=db_path)
+        raise
+
+    embedding_truncated = workbook.total_rows > chunk_count
+    schema_summary = {
+        "sheets": [s.schema for s in workbook.sheets],
+        "total_rows": workbook.total_rows,
+        "embedded_rows": chunk_count,
+        "embedding_truncated": embedding_truncated,
+    }
+    return {
+        "table_db_path": str(db_path),
+        "row_count": workbook.total_rows,
+        "chunk_count": chunk_count,
+        "embedded_rows": chunk_count,
+        "embedding_truncated": embedding_truncated,
+        "schema_summary": schema_summary,
+    }
 
 
 def delete_document_chunks(doc_id: int) -> None:
@@ -185,7 +302,7 @@ def delete_document_chunks(doc_id: int) -> None:
 # Step 5 — Query pipeline
 # ---------------------------------------------------------------------------
 
-def retrieve_chunks(question: str, top_k: int | None = None) -> list[dict]:
+def retrieve_chunks(question: str, top_k: int | None = None, where: dict | None = None) -> list[dict]:
     """
     Embed the question and retrieve the most relevant chunks.
     Returns a list of dicts: {text, title, doc_id, score}
@@ -198,7 +315,10 @@ def retrieve_chunks(question: str, top_k: int | None = None) -> list[dict]:
         return []
 
     q_vector = embedder.encode([question], show_progress_bar=False).tolist()
-    results = collection.query(query_embeddings=q_vector, n_results=min(k, collection.count()))
+    query_kwargs = {"query_embeddings": q_vector, "n_results": min(k, collection.count())}
+    if where:
+        query_kwargs["where"] = where
+    results = collection.query(**query_kwargs)
 
     chunks = []
     for i, doc in enumerate(results["documents"][0]):

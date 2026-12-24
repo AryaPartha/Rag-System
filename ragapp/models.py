@@ -2,7 +2,7 @@ from django.db import models
 
 
 class Document(models.Model):
-    """Represents an uploaded PDF document."""
+    """Represents an uploaded document (PDF, CSV, or XLSX)."""
 
     STATUS_PENDING = "pending"
     STATUS_PROCESSING = "processing"
@@ -16,11 +16,25 @@ class Document(models.Model):
         (STATUS_ERROR, "Error"),
     ]
 
+    FILE_TYPE_PDF = "pdf"
+    FILE_TYPE_CSV = "csv"
+    FILE_TYPE_XLSX = "xlsx"
+
+    FILE_TYPE_CHOICES = [
+        (FILE_TYPE_PDF, "PDF"),
+        (FILE_TYPE_CSV, "CSV"),
+        (FILE_TYPE_XLSX, "Excel (.xlsx)"),
+    ]
+
     title = models.CharField(max_length=255)
     file = models.FileField(upload_to="documents/")
+    file_type = models.CharField(max_length=10, choices=FILE_TYPE_CHOICES, default=FILE_TYPE_PDF)
     uploaded_at = models.DateTimeField(auto_now_add=True)
     status = models.CharField(max_length=20, choices=STATUS_CHOICES, default=STATUS_PENDING)
     chunk_count = models.IntegerField(default=0)
+    row_count = models.IntegerField(default=0)
+    schema_summary = models.JSONField(default=dict, blank=True)
+    table_db_path = models.CharField(max_length=500, blank=True)
     error_message = models.TextField(blank=True)
 
     class Meta:

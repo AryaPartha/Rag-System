@@ -92,14 +92,14 @@
 
   <!-- Upload form -->
   <div class="card" style="margin-bottom: 1.5rem;">
-    <p class="section-title">Upload PDF</p>
+    <p class="section-title">Upload PDF, CSV, or XLSX</p>
     <form method="post" action="/upload/" enctype="multipart/form-data" id="upload-form">
       {% csrf_token %}
       <div class="upload-zone" id="drop-zone">
-        <input type="file" name="file" accept=".pdf" id="file-input">
+        <input type="file" name="file" accept=".pdf,.csv,.xlsx" id="file-input">
         <div class="upload-icon">📄</div>
         <div class="upload-label">
-          <strong>Click to select</strong> or drag & drop a PDF
+          <strong>Click to select</strong> or drag &amp; drop a PDF, CSV, or XLSX file
         </div>
         <div id="selected-name" style="margin-top:8px; font-family:var(--mono); font-size:12px; color:var(--accent);"></div>
       </div>
@@ -128,16 +128,31 @@
           {% endif %}
         </div>
         <span class="doc-title">{{ doc.title }}</span>
+        <span class="doc-meta">{{ doc.file_type|upper }}</span>
         <span class="doc-chunks">
-          {% if doc.chunk_count > 0 %}{{ doc.chunk_count }} chunks{% endif %}
+          {% if doc.file_type == 'pdf' %}
+            {% if doc.chunk_count > 0 %}{{ doc.chunk_count }} chunks{% endif %}
+          {% elif doc.row_count > 0 %}
+            {{ doc.row_count }} rows
+            {% if doc.schema_summary.sheets %}
+              ({{ doc.schema_summary.sheets|length }} sheet{{ doc.schema_summary.sheets|length|pluralize }})
+            {% endif %}
+            {% if doc.schema_summary.embedding_truncated %}
+              · {{ doc.schema_summary.embedded_rows }}/{{ doc.row_count }} embedded (SQLite has all)
+            {% endif %}
+          {% endif %}
         </span>
         <span class="doc-meta">{{ doc.uploaded_at|date:"M j, Y" }}</span>
         <form method="post" action="/delete/{{ doc.id }}/" style="margin:0;">
           {% csrf_token %}
           <button class="btn btn-danger" type="submit" title="Delete document"
-            onclick="return confirm('Delete {{ doc.title }}?')">✕</button>
+            data-title="{{ doc.title }}"
+            onclick="return confirm('Delete ' + this.dataset.title + '?')">✕</button>
         </form>
       </div>
+      {% if doc.status == 'error' and doc.error_message %}
+        <div class="error-banner" style="margin-top:-6px; margin-bottom:4px;">{{ doc.error_message }}</div>
+      {% endif %}
       {% endfor %}
     </div>
   {% else %}
@@ -173,7 +188,7 @@ dropZone.addEventListener('drop', e => {
   e.preventDefault();
   dropZone.classList.remove('drag-over');
   const f = e.dataTransfer.files[0];
-  if (f && f.name.endsWith('.pdf')) {
+  if (f && /\.(pdf|csv|xlsx)$/i.test(f.name)) {
     const dt = new DataTransfer();
     dt.items.add(f);
     fileInput.files = dt.files;
